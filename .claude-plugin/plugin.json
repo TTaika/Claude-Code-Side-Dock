@@ -1,0 +1,6 @@
+{
+  "name": "agent-dock",
+  "version": "0.1.0",
+  "description": "A docked side pane showing the main task, a progress bar with ETA, every subagent and the context fill.",
+  "types": "./types/index.d.ts"
+}
