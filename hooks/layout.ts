@@ -94,7 +94,7 @@ const num = (value: unknown, fallback: number): number =>
   typeof value === 'number' && Number.isFinite(value) ? value : fallback
 
 /** The segs cut to at most `width` UTF-16 units in total (never leaving half a surrogate pair). */
-const fit = (segs: readonly Seg[], width: number): Seg[] => {
+export const fit = (segs: readonly Seg[], width: number): Seg[] => {
   const out: Seg[] = []
   let room = Math.max(0, Math.floor(width))
   for (const s of segs) {
@@ -154,6 +154,46 @@ export const CTX_CRIT = 90
 /** Most findings that get a reference number (their buttons and hotkeys 1 to 8). */
 export const MAX_REFS = MAX_SHOWN_FINDINGS
 
+const isFlashingAt = (model: Model, now: number): boolean => model.flashKind !== null && model.flashUntil > now
+
+/** Whether headings and separators move: a turn, a live helper or the flash after a turn. */
+export const isMoving = (model: Model, now: number): boolean =>
+  model.isRunning || model.helpers.some(h => LIVE.has(h.status)) || isFlashingAt(model, now)
+
+/** A section heading with an optional muted note after it. */
+export const headingLine = (label: string, extra: string, frame: number, isActive: boolean): Seg[] => [
+  ...(isActive
+    ? shimmer(label, frame, { l: 0.62, s: 0.75 }).map(s => ({ ...s, bold: true }))
+    : [{ text: label, color: PALETTE.muted, bold: true }]),
+  ...(extra === '' ? [] : [{ text: `  ${extra}`, color: PALETTE.muted }]),
+]
+
+/** The top line of every tab: the current step while working, else how things ended. */
+export const headline = (model: Model, frame: number, now: number, width: number): Seg[] => {
+  const list = model.todos
+  const active = list.find(t => t.status === 'in_progress')
+  const idleText = list.length > 0 && countDone(list) === list.length ? 'All done' : 'Idle'
+  if (model.isRunning) {
+    const text = clip(
+      active
+        ? active.activeForm || active.content
+        : model.turnTitle === ''
+          ? 'Working…'
+          : friendlyTask(model.turnTitle, width),
+      width,
+    )
+
+    return shimmer(text, frame).map(s => ({ ...s, bold: true }))
+  }
+  if (isFlashingAt(model, now) && model.flashKind !== null) {
+    const text = model.flashKind === 'fail' ? 'Stopped by an error' : idleText === 'Idle' ? 'Finished' : idleText
+
+    return [{ text, color: flash(frame, model.flashKind, model.flashUntil - now), bold: true }]
+  }
+
+  return [{ text: idleText, color: PALETTE.muted, bold: true }]
+}
+
 export function layout(model: Model, anim: number, nowMs: number, size: Size): Seg[][] {
   return layoutWithRefs(model, anim, nowMs, size).lines
 }
@@ -182,36 +222,12 @@ export function layoutWithRefs(
   const done = countDone(list)
   const helpers = model.helpers
   const liveCount = helpers.filter(h => LIVE.has(h.status)).length
-  const isFlashing = model.flashKind !== null && model.flashUntil > now
-  const isActive = model.isRunning || liveCount > 0 || isFlashing
+  const isActive = isMoving(model, now)
 
-  const heading = (label: string, extra: string): Seg[] => [
-    ...(isActive
-      ? shimmer(label, frame, { l: 0.62, s: 0.75 }).map(s => ({ ...s, bold: true }))
-      : [{ text: label, color: PALETTE.muted, bold: true }]),
-    ...(extra === '' ? [] : [{ text: `  ${extra}`, color: PALETTE.muted }]),
-  ]
+  const heading = (label: string, extra: string): Seg[] => headingLine(label, extra, frame, isActive)
 
   // 1. headline
-  const active = list.find(t => t.status === 'in_progress')
-  const idleText = list.length > 0 && done === list.length ? 'All done' : 'Idle'
-  if (model.isRunning) {
-    const text = clip(
-      active
-        ? active.activeForm || active.content
-        : model.turnTitle === ''
-          ? 'Working…'
-          : friendlyTask(model.turnTitle, width),
-      width,
-    )
-    push(shimmer(text, frame).map(s => ({ ...s, bold: true })))
-  } else if (isFlashing && model.flashKind !== null) {
-    const text =
-      model.flashKind === 'fail' ? 'Stopped by an error' : idleText === 'Idle' ? 'Finished' : idleText
-    push([{ text, color: flash(frame, model.flashKind, model.flashUntil - now), bold: true }])
-  } else {
-    push([{ text: idleText, color: PALETTE.muted, bold: true }])
-  }
+  push(headline(model, frame, now, width))
 
   // 2. what the main agent is doing right now
   if (model.isRunning && model.mainDetail !== undefined) {
@@ -254,7 +270,31 @@ export function layoutWithRefs(
   // 5. separator
   push(sweepLine(width, frame, isActive))
 
-  // 6. helpers
+  // 6. context
+  push(heading('CONTEXT', ''))
+  const ctx = model.ctxPercent
+  const ctxLabel = ctx === null ? 'Context ?' : `Context ${Math.round(ctx)}% full`
+  const ctxCells = Math.max(4, width - ctxLabel.length - 1)
+  const ctxBar = bar((ctx ?? 0) / 100, ctxCells)
+  const ctxColor = ctx === null ? PALETTE.faint : ctx >= 85 ? PALETTE.bad : ctx >= 65 ? PALETTE.warn : PALETTE.ok
+  push([
+    { text: ctxBar.filled, color: ctxColor },
+    { text: ctxBar.empty, color: PALETTE.faint },
+    { text: ` ${ctxLabel}`, color: PALETTE.text },
+  ])
+  if (ctx !== null && ctx >= CTX_WARN) {
+    const isCritical = ctx >= CTX_CRIT
+    for (const l of wrapText(
+      isCritical ? 'Almost full! Compact now or Claude may lose track.' : 'Getting full - compact soon to keep quality.',
+      width,
+      2,
+    )) {
+      push([{ text: l, color: isCritical ? PALETTE.bad : PALETTE.warn, bold: isCritical }])
+    }
+  }
+
+  // 7. separator and helpers
+  push(sweepLine(width, frame, isActive))
   const total = helpers.length
   const idleCount = helpers.filter(h => h.status === 'idle').length
   const countText =
@@ -311,30 +351,6 @@ export function layoutWithRefs(
   }
   if (ranked.length > MAX_HELPERS) {
     push([{ text: `+${ranked.length - MAX_HELPERS} more`, color: PALETTE.muted }])
-  }
-
-  // 7. separator and context
-  push(sweepLine(width, frame, isActive))
-  push(heading('CONTEXT', ''))
-  const ctx = model.ctxPercent
-  const ctxLabel = ctx === null ? 'Context ?' : `Context ${Math.round(ctx)}% full`
-  const ctxCells = Math.max(4, width - ctxLabel.length - 1)
-  const ctxBar = bar((ctx ?? 0) / 100, ctxCells)
-  const ctxColor = ctx === null ? PALETTE.faint : ctx >= 85 ? PALETTE.bad : ctx >= 65 ? PALETTE.warn : PALETTE.ok
-  push([
-    { text: ctxBar.filled, color: ctxColor },
-    { text: ctxBar.empty, color: PALETTE.faint },
-    { text: ` ${ctxLabel}`, color: PALETTE.text },
-  ])
-  if (ctx !== null && ctx >= CTX_WARN) {
-    const isCritical = ctx >= CTX_CRIT
-    for (const l of wrapText(
-      isCritical ? 'Almost full! Compact now or Claude may lose track.' : 'Getting full - compact soon to keep quality.',
-      width,
-      2,
-    )) {
-      push([{ text: l, color: isCritical ? PALETTE.bad : PALETTE.warn, bold: isCritical }])
-    }
   }
 
   // 8. separator and key findings

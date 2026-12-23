@@ -19,10 +19,21 @@ const BOLD_GAIN = 1.12 // bold: brighten by about 12%
 
 const HEX6 = /^#([0-9a-fA-F]{6})$/
 
-const parseColor = (color: string | undefined, fallback: number): number => {
-  const m = typeof color === 'string' ? HEX6.exec(color) : null
+/** Parsed colours; -1 for one that is not '#rrggbb'. */
+const colorCache = new Map<string, number>()
 
-  return m?.[1] ? parseInt(m[1], 16) : fallback
+const parseColor = (color: string | undefined, fallback: number): number => {
+  if (typeof color !== 'string') return fallback
+
+  let rgb = colorCache.get(color)
+  if (rgb === undefined) {
+    const m = HEX6.exec(color)
+    rgb = m?.[1] ? parseInt(m[1], 16) : -1
+    if (colorCache.size > 4096) colorCache.clear()
+    colorCache.set(color, rgb)
+  }
+
+  return rgb < 0 ? fallback : rgb
 }
 
 const FALLBACK_FG = parseColor(PALETTE.text, 0xe6e6e6)

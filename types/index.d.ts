@@ -53,6 +53,20 @@ export type Stats = {
   failures: number
 }
 
+export type TabId = 'main' | 'rules' | 'files' | 'usage'
+
+/** A file Claude's file tools touched; edits made by shell commands are not seen. */
+export type FileEntry = { path: string; reads: number; edits: number }
+
+/** What `$.session.usage()` last said, for the Usage tab. */
+export type Usage = {
+  usd: number | null
+  tokens: number | null
+  window: number
+  startedAt: number
+  limits: { kind: string; percent: number; resetsAt?: string }[]
+}
+
 declare module 'claude-code' {
   interface PluginState {
     'agent-dock': {
@@ -87,6 +101,13 @@ declare module 'claude-code' {
       turnHistory: number[]
       /** The newest local dev-server address seen in command output (what "Open app" opens); null until one shows. */
       appUrl: string | null
+      /** The tab chosen at the top of the pane. */
+      tab: TabId
+      /** Standing rules the user gave in chat, as Claude recorded them, oldest first. */
+      rules: string[]
+      /** Files read or changed this session, latest touched last, at most 200. */
+      files: FileEntry[]
+      usage: Usage | null
     }
   }
 }

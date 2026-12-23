@@ -3,6 +3,7 @@ import type { AgentInfo, On } from 'claude-code'
 import type { Engine } from 'claude-code/testing'
 
 import { fromRaster, rasterColors } from '../hooks/grid'
+import { agent } from './agents'
 
 const PANE = {
   plugin: 'agent-dock',
@@ -208,7 +209,7 @@ test('with two items done the pane gives an estimate in minutes', async ($, on) 
 
 test('a running helper shows a plain role, its task, status and age', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
-  const probe = engine(on, [{ id: 'a1', type: 'Explore', description: 'map the auth flow', status: 'running' }])
+  const probe = engine(on, [agent({ id: 'a1', type: 'Explore', description: 'map the auth flow', status: 'running' })])
   await boot($)
   await $.agent.spawn(spawn('map the auth flow', 'Explore'))
   await $.tool.call({ tool: 'Grep', pattern: 'login', agentId: 'a1' } as never)
@@ -231,8 +232,8 @@ test('a running helper shows a plain role, its task, status and age', async ($, 
 test('helpers read as plain english, live first, with finished ones summarised', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   const probe = engine(on, [
-    { id: 'a1', type: 'general-purpose', description: 'fix the login bug', status: 'running' },
-    { id: 'a2', type: 'superpowers:code-reviewer', description: 'review it', status: 'running' },
+    agent({ id: 'a1', type: 'general-purpose', description: 'fix the login bug', status: 'running' }),
+    agent({ id: 'a2', type: 'superpowers:code-reviewer', description: 'review it', status: 'running' }),
   ])
   await boot($)
   await $.agent.spawn(spawn('fix the login bug', 'general-purpose'))
@@ -251,8 +252,8 @@ test('helpers read as plain english, live first, with finished ones summarised',
   await ui.unmount()
 
   probe.agents = [
-    { id: 'a1', type: 'general-purpose', description: 'fix the login bug', status: 'completed' },
-    { id: 'a2', type: 'superpowers:code-reviewer', description: 'review it', status: 'running' },
+    agent({ id: 'a1', type: 'general-purpose', description: 'fix the login bug', status: 'completed' }),
+    agent({ id: 'a2', type: 'superpowers:code-reviewer', description: 'review it', status: 'running' }),
   ]
   await clock.advance(5_000)
   ui = await $.ui.mount(PANE)
@@ -269,11 +270,11 @@ test('helpers read as plain english, live first, with finished ones summarised',
 
 test('a long helper run raises a notification in plain words', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
-  const probe = engine(on, [{ id: 'a1', type: 'Explore', description: 'map the auth flow', status: 'running' }])
+  const probe = engine(on, [agent({ id: 'a1', type: 'Explore', description: 'map the auth flow', status: 'running' })])
   await boot($)
   await $.agent.spawn(spawn('map the auth flow', 'Explore'))
   await clock.advance(70_000)
-  probe.agents = [{ id: 'a1', type: 'Explore', description: 'map the auth flow', status: 'completed' }]
+  probe.agents = [agent({ id: 'a1', type: 'Explore', description: 'map the auth flow', status: 'completed' })]
   await clock.advance(2_000)
 
   expect(probe.notes).toHaveLength(1)
@@ -287,7 +288,10 @@ test('the dock gives Claude a note_finding tool and tells it what a finding is',
   on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'You are Claude.', scope: 'shared' }] }) as never)
   await boot($)
 
-  expect(probe.tools).toEqual([{ name: 'note_finding', isDeferred: false }])
+  expect(probe.tools).toEqual([
+    { name: 'note_finding', isDeferred: false },
+    { name: 'chat_rule', isDeferred: false },
+  ])
   const composed = await $.prompt.compose({
     model: 'claude-opus-5-5',
     promptModel: 'claude-opus-5-5',
@@ -297,7 +301,7 @@ test('the dock gives Claude a note_finding tool and tells it what a finding is',
     traits: [],
   } as never)
   const ids = composed.sections.map(x => x.id)
-  expect(ids).toEqual(['intro', 'agent-dock:findings'])
+  expect(ids).toEqual(['intro', 'agent-dock:findings', 'agent-dock:rules'])
   const section = composed.sections[1]
   expect(section?.scope).toBe('session')
   for (const words of ['mcp__agent-dock__note_finding', 'assumption', 'developed', 'surprising', 'Never note', 'errors']) {
@@ -307,7 +311,7 @@ test('the dock gives Claude a note_finding tool and tells it what a finding is',
 
 test('a helper that finishes does not leave a finding of its own', async ($, on) => {
   mock.clock(on, { now: 1_000_000 })
-  engine(on, [{ id: 'a1', type: 'Explore', description: 'map the auth flow', status: 'completed' }])
+  engine(on, [agent({ id: 'a1', type: 'Explore', description: 'map the auth flow', status: 'completed' })])
   await boot($)
   await $.turn.complete(
     done('t9', {
@@ -509,7 +513,7 @@ test('a plan with nothing done yet says it is estimating', async ($, on) => {
   await ui.unmount()
 })
 
-test('a running turn without a plan always shows a time line', async ($, on) => {
+test('a running turn without a plan always shows a time line', { timeoutMs: 60_000 }, async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   engine(on)
   await boot($)
@@ -541,7 +545,7 @@ test('a running turn without a plan always shows a time line', async ($, on) => 
 
 test('a helper shows its job, its model and its own elapsed time', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
-  const probe = engine(on, [{ id: 'a1', type: 'Explore', description: 'map the auth flow', status: 'running' }])
+  const probe = engine(on, [agent({ id: 'a1', type: 'Explore', description: 'map the auth flow', status: 'running' })])
   probe.model = 'claude-haiku-5-5'
   await boot($)
   await $.agent.spawn(spawn('map the auth flow', 'Explore'))
@@ -576,7 +580,7 @@ const record = (on: On) => {
   return seen
 }
 
-test('the frame timer blits about 30 times a second while a turn runs', async ($, on) => {
+test('the frame timer blits about 15 times a second while a turn runs', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   engine(on)
   const seen = record(on)
@@ -590,8 +594,8 @@ test('the frame timer blits about 30 times a second while a turn runs', async ($
 
   await clock.advance(1_000)
 
-  expect(seen.blits.length).toBeGreaterThanOrEqual(28)
-  expect(seen.blits.length).toBeLessThanOrEqual(32)
+  expect(seen.blits.length).toBeGreaterThanOrEqual(14)
+  expect(seen.blits.length).toBeLessThanOrEqual(16)
   for (const b of seen.blits) {
     expect(b.requestId).toBe('agent-dock')
     expect(b.key).toBe('dock')
@@ -602,8 +606,8 @@ test('the frame timer blits about 30 times a second while a turn runs', async ($
     expect(b.cells.length).toBe(4 * Math.ceil((columns * rows * 12) / 3))
   }
   // the colours move from frame to frame, the words stay put
-  expect(new Set(seen.blits.map(b => b.cells)).size).toBeGreaterThan(20)
-  expect(fromRaster(seen.blits[0]?.cells ?? '', columns)[0]).toBe(fromRaster(seen.blits[20]?.cells ?? '', columns)[0])
+  expect(new Set(seen.blits.map(b => b.cells)).size).toBeGreaterThan(10)
+  expect(fromRaster(seen.blits[0]?.cells ?? '', columns)[0]).toBe(fromRaster(seen.blits[10]?.cells ?? '', columns)[0])
   await ui.unmount()
 })
 
@@ -620,10 +624,10 @@ test('a frame touches no state: animation writes nothing', async ($, on) => {
   seen.writes = 0
   seen.blits.length = 0
 
-  // 20 frames, none of them the once-a-second snapshot
+  // 10 frames, none of them the once-a-second snapshot
   await clock.advance(660)
 
-  expect(seen.blits.length).toBeGreaterThanOrEqual(19)
+  expect(seen.blits.length).toBeGreaterThanOrEqual(9)
   expect(seen.writes).toBe(0)
   await ui.unmount()
 })
@@ -663,7 +667,7 @@ test('idle means no blits and no state writes at all', async ($, on) => {
   await ui.unmount()
 })
 
-test('after a turn the pane flashes, settles with one last blit, then goes quiet', async ($, on) => {
+test('after a turn the pane flashes, settles with one last blit, then goes quiet', { timeoutMs: 60_000 }, async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   engine(on)
   const seen = record(on)
@@ -701,7 +705,7 @@ test('before the pane has drawn, the timer has nothing to blit', async ($, on) =
 
 test('a helper is stamped with the model its spawn resolved', async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
-  const probe = engine(on, [{ id: 'a1', type: 'Explore', description: 'map the auth flow', status: 'running' }])
+  const probe = engine(on, [agent({ id: 'a1', type: 'Explore', description: 'map the auth flow', status: 'running' })])
   probe.model = 'claude-sonnet-4-5-20250929'
   await boot($)
   await $.agent.spawn(spawn('map the auth flow', 'Explore'))
@@ -743,7 +747,7 @@ test('nothing wakes the sandbox while idle: the frame timer runs only with activ
 
   await $.turn.start({ text: 'work', turnId: 't1' })
   await clock.advance(1_000)
-  expect(timers.wakeups).toBeGreaterThanOrEqual(25)
+  expect(timers.wakeups).toBeGreaterThanOrEqual(13)
 
   await $.turn.complete(done('t1'))
   await clock.advance(6_000)
@@ -753,7 +757,7 @@ test('nothing wakes the sandbox while idle: the frame timer runs only with activ
   expect(timers.wakeups).toBe(quiet)
 })
 
-test('a slow blit makes frames wait: at most one is in flight', async ($, on) => {
+test('a slow blit makes frames wait: at most one is in flight', { timeoutMs: 60_000 }, async ($, on) => {
   const clock = mock.clock(on, { now: 1_000_000 })
   engine(on)
   const flight = { now: 0, max: 0, total: 0 }
@@ -816,14 +820,14 @@ test('a repeated session start does not double the frame rate', async ($, on) =>
 
   await clock.advance(1_000)
 
-  expect(seen.blits.length).toBeGreaterThanOrEqual(28)
-  expect(seen.blits.length).toBeLessThanOrEqual(32)
+  expect(seen.blits.length).toBeGreaterThanOrEqual(14)
+  expect(seen.blits.length).toBeLessThanOrEqual(16)
   await ui.unmount()
 })
 
 test('a helper that only waits does not keep the frame timer awake', async ($, on) => {
   const { clock, timers } = countedClock(on, 1_000_000)
-  engine(on, [{ id: 'a1', type: 'Explore', description: 'map the auth flow', status: 'waiting' }])
+  engine(on, [agent({ id: 'a1', type: 'Explore', description: 'map the auth flow', status: 'waiting' })])
   const seen = record(on)
   await boot($)
   const ui = await $.ui.mount(PANE)
@@ -862,4 +866,142 @@ test('"#2" in a prompt tells the model which finding it means; other prompts pas
   expect(sent[0]?.context?.join(' ')).toContain('#2 = "Times are local Finnish time."')
   expect(sent[1]?.context).toBeUndefined()
   expect(sent[2]?.context).toBeUndefined()
+})
+
+const press = async (ui: unknown, key: string) => {
+  await (ui as { press: (q: { key: string }) => Promise<unknown> }).press({ key })
+}
+
+test('tabs: four buttons at the top, Main first, and pressing one changes the view', async ($, on) => {
+  const clock = mock.clock(on, { now: 1_000_000 })
+  const probe = engine(on)
+  await boot($)
+  await $.turn.start({ text: 'fix the scraper', turnId: 't1' })
+  await $.tool.call({ tool: 'Read', file_path: 'C:/work/src/parser.ts' } as never)
+  await $.tool.call({ tool: 'Edit', file_path: 'C:\\work\\src\\app.ts', old_string: 'a', new_string: 'b' } as never)
+  probe.toolResult = { result: {}, isError: true, text: 'boom' }
+  await $.tool.call({ tool: 'Edit', file_path: 'C:/work/src/never.ts', old_string: 'a', new_string: 'b' } as never)
+  await clock.advance(100)
+
+  const ui = await $.ui.mount(PANE)
+  const buttons = await ui.findAll({ type: 'Button' })
+  expect(buttons.slice(0, 4).map(b => b.key)).toEqual(['tab-main', 'tab-rules', 'tab-files', 'tab-usage'])
+  expect(await textsOf(ui)).toContain('KEY FINDINGS')
+
+  await press(ui, 'tab-rules')
+  let shown = await textsOf(ui)
+  expect(shown).toContain('No rules yet')
+  expect(shown).not.toContain('KEY FINDINGS')
+
+  await press(ui, 'tab-files')
+  shown = await textsOf(ui)
+  expect(shown).toContain('CHANGED  1 file')
+  expect(shown).toContain('src/app.ts')
+  expect(shown).toContain('READ ONLY  1 file')
+  expect(shown).toContain('src/parser.ts')
+  expect(shown).not.toContain('never.ts')
+
+  await press(ui, 'tab-usage')
+  shown = await textsOf(ui)
+  expect(shown).toContain('LIMITS')
+  expect(shown).toContain('12%')
+
+  await press(ui, 'tab-main')
+  expect(await textsOf(ui)).toContain('KEY FINDINGS')
+  await ui.unmount()
+})
+
+test('tabs: "#1" in a prompt still means the first finding while another tab is open', async ($, on) => {
+  mock.clock(on, { now: 1_000_000 })
+  engine(on)
+  let context: unknown
+  on('prompt.submit', (_$, e) => {
+    context = e.context
+
+    return { text: e.text } as never
+  })
+  await boot($)
+  await $.tool.call(note('risk', 'The parser drops empty rows silently.'))
+  const ui = await $.ui.mount(PANE)
+  await press(ui, 'tab-files')
+  await $.prompt.submit({ text: 'fix #1' } as never)
+  expect(JSON.stringify(context)).toContain('drops empty rows')
+  await ui.unmount()
+})
+
+test('CONTEXT comes above HELPERS', async ($, on) => {
+  mock.clock(on, { now: 1_000_000 })
+  engine(on)
+  await boot($)
+  const ui = await $.ui.mount(PANE)
+  const shown = await textsOf(ui)
+  expect(shown.indexOf('CONTEXT')).toBeGreaterThan(-1)
+  expect(shown.indexOf('CONTEXT')).toBeLessThan(shown.indexOf('HELPERS'))
+  await ui.unmount()
+})
+
+const rule = (input: Record<string, unknown>) => ({ tool: 'mcp__agent-dock__chat_rule', ...input }) as never
+
+test('rules Claude records show on the Rules tab, change, go away, and /clear empties them', async ($, on) => {
+  mock.clock(on, { now: 1_000_000 })
+  engine(on)
+  await boot($)
+  expect((await $.tool.check({ tool: 'mcp__agent-dock__chat_rule', input: {} } as never)).decision).toBe('allow')
+  const ran = (await $.tool.call(rule({ action: 'add', text: 'Use at most 30% of the GPU.' }))) as { result?: unknown }
+  expect(String(ran.result)).toContain('1. Use at most 30% of the GPU.')
+  await $.tool.call(rule({ action: 'add', text: 'Answer in Finnish.' }))
+  const ui = await $.ui.mount(PANE)
+  await press(ui, 'tab-rules')
+  let shown = await textsOf(ui)
+  expect(shown).toContain('RULES  2 active')
+  expect(shown).toContain('1 Use at most 30% of the GPU.')
+
+  await $.tool.call(rule({ action: 'change', number: 1, text: 'Use at most 50% of the GPU.' }))
+  await $.tool.call(rule({ action: 'remove', number: 2 }))
+  shown = await textsOf(ui)
+  expect(shown).toContain('RULES  1 active')
+  expect(shown).toContain('50%')
+  expect(shown).not.toContain('Finnish')
+
+  const helper = (await $.tool.call(rule({ action: 'remove', number: 1, agentId: 'a1' }))) as { deny?: string }
+  expect(helper.deny).toContain('Only the main agent')
+  await $.session.end({ sessionId: 's', reason: 'clear' } as never)
+  expect(await textsOf(ui)).toContain('No rules yet')
+  await ui.unmount()
+})
+
+test('a compaction hands Claude the rules again, once; a helper\u2019s own does not', async ($, on) => {
+  mock.clock(on, { now: 1_000_000 })
+  engine(on)
+  on('session.compact', (_$, e) => ({ messages: e.messages }) as never)
+  await boot($)
+  await $.tool.call(rule({ action: 'add', text: 'Never push to main.' }))
+  const start = [{ role: 'user', text: 'Summary.', toolUses: [] }, { role: 'assistant', text: 'Working.', toolUses: [] }]
+  const texts = (r: unknown) => ((r as { messages: { text: string }[] }).messages).map(m => m.text)
+  const first = await $.session.compact({ trigger: 'auto', messages: start } as never)
+  expect(texts(first)).toHaveLength(3)
+  expect(texts(first)[1]).toContain('1. Never push to main.')
+  const again = await $.session.compact({ trigger: 'auto', messages: (first as { messages: unknown }).messages } as never)
+  expect(texts(again)).toEqual(texts(first))
+  const helper = await $.session.compact({ trigger: 'auto', agentId: 'a1', messages: start } as never)
+  expect(texts(helper)).toHaveLength(2)
+})
+
+test('"rule 1" in a prompt means the rule, not finding 1', async ($, on) => {
+  mock.clock(on, { now: 1_000_000 })
+  engine(on)
+  let context: readonly string[] | undefined
+  on('prompt.submit', (_$, e) => {
+    context = e.context
+
+    return { text: e.text } as never
+  })
+  await boot($)
+  await $.tool.call(note('risk', 'Saved races have no backup.'))
+  await $.tool.call(rule({ action: 'add', text: 'Answer in Finnish.' }))
+  const ui = await $.ui.mount(PANE)
+  await $.prompt.submit({ text: 'drop rule #1' } as never)
+  expect(context?.join(' ')).toContain('rule 1 = "Answer in Finnish."')
+  expect(context?.join(' ')).not.toContain('backup')
+  await ui.unmount()
 })

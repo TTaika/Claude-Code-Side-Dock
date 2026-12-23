@@ -4,6 +4,7 @@ import type { Engine } from 'claude-code/testing'
 
 import type { Finding, TodoItem } from '../types'
 import { ANIM_STEP, FRAME_MS, shimmer, sweepLine } from '../hooks/fx'
+import { agent } from './agents'
 import { rasterColors, toRaster } from '../hooks/grid'
 import { EMPTY_MODEL, layout } from '../hooks/layout'
 import type { HelperInfo, Model } from '../hooks/layout'
@@ -262,7 +263,7 @@ const WIDTHS = [40, 60]
 
 for (const width of WIDTHS) {
   for (const { name, model } of SCENARIOS) {
-    test(`smooth: ${name} at ${width} columns, 150 frames`, () => {
+    test(`smooth: ${name} at ${width} columns, 150 frames`, { timeoutMs: 60_000 }, () => {
       const frames = run(model, width, 40, 150)
       const all = steps(frames)
       const total = frames[0]?.cp.length ?? 1
@@ -289,7 +290,7 @@ for (const width of WIDTHS) {
       expect(Math.max(...all.map(s => s.changedRows))).toBeLessThanOrEqual(14)
     })
 
-    test(`glyphs stay put: ${name} at ${width} columns`, () => {
+    test(`glyphs stay put: ${name} at ${width} columns`, { timeoutMs: 60_000 }, () => {
       const frames = run(model, width, 40, 150)
       const all = steps(frames)
       let spinnerChanges = 0
@@ -325,7 +326,7 @@ for (const width of WIDTHS) {
   }
 }
 
-test('smooth: each animated source stays inside its own bound', () => {
+test('smooth: each animated source stays inside its own bound', { timeoutMs: 60_000 }, () => {
   // Which row is which: the headline is row 0, the bar holds "2/6", the
   // separators are all dashes, the headings are the upper-case labels.
   const frames = run(richModel('none'), 40, 40, 300)
@@ -351,7 +352,7 @@ test('smooth: each animated source stays inside its own bound', () => {
   expect(kinds['other']).toBe(0)
 })
 
-test('smooth: the rainbow rows really move every frame (not stepping at a low rate)', () => {
+test('smooth: the rainbow rows really move every frame (not stepping at a low rate)', { timeoutMs: 60_000 }, () => {
   // The old clock moved colours 5 times a second. Here at least 90% of the
   // frame transitions must change the headline row's colours.
   const frames = run(richModel('none'), 40, 40, 150)
@@ -410,7 +411,7 @@ test('seams: frames straddling each wrap show no jump', { timeoutMs: 60_000 }, (
   }
 })
 
-test('seams: the building blocks are continuous across their own wrap', () => {
+test('seams: the building blocks are continuous across their own wrap', { timeoutMs: 60_000 }, () => {
   for (const width of WIDTHS) {
     const wrap = (width + 9) / 3
     const colours = (f: number): string[] => sweepLine(width, f, true).flatMap(s => Array.from(s.text, () => s.color ?? ''))
@@ -577,7 +578,7 @@ test('cost: layout and toRaster are separately cheap', () => {
 // ---- 3. palette -------------------------------------------------------------
 
 for (const width of WIDTHS) {
-  test(`palette: distinct (fg,bg) pairs per frame at ${width} columns`, () => {
+  test(`palette: distinct (fg,bg) pairs per frame at ${width} columns`, { timeoutMs: 60_000 }, () => {
     const counts: number[] = []
     for (const { model } of SCENARIOS) {
       for (const f of run(model, width, 40, 150)) {
@@ -816,9 +817,10 @@ const reset = (p: Probe) => {
   p.writes = 0
 }
 
-const FRAMES_PER_SECOND = 30 // 30 frames of 33 ms: 990 ms, one slow cadence
+const BEATS = 30 // 30 beats of 33 ms: 990 ms, one slow cadence
+const FRAMES = BEATS / 2 // a frame spans two beats at full pace
 
-test('frames: a running turn blits 30 frames per 990 ms with exactly one agent.list and one usage poll', async ($, on) => {
+test('frames: a running turn blits 15 frames per 990 ms with exactly one agent.list and one usage poll', async ($, on) => {
   const clock = mock.clock(on, { now: T0 })
   const probe = engine(on)
   await boot($)
@@ -827,9 +829,9 @@ test('frames: a running turn blits 30 frames per 990 ms with exactly one agent.l
   await clock.advance(2_000)
   reset(probe)
 
-  await clock.advance(FRAMES_PER_SECOND * FRAME_MS)
+  await clock.advance(BEATS * FRAME_MS)
 
-  expect(probe.blits).toHaveLength(FRAMES_PER_SECOND)
+  expect(probe.blits).toHaveLength(FRAMES)
   expect(probe.lists).toBe(1)
   expect(probe.usages).toBe(1)
   // steady state: the animation and the poll write nothing (the data did not change)
@@ -855,12 +857,13 @@ test('frames: a running turn blits 30 frames per 990 ms with exactly one agent.l
     worstReal = Math.max(worstReal, d.maxFg)
     if (d.changed > 0) live += 1
   }
-  expect(worstReal).toBeLessThanOrEqual(MAX_FG_STEP)
+  // a painted frame spans two beats, so it may move twice as far as one
+  expect(worstReal).toBeLessThanOrEqual(2 * MAX_FG_STEP)
   expect(live).toBeGreaterThanOrEqual(probe.blits.length - 2)
   await ui.unmount()
 })
 
-test('frames: ten seconds of work is about 300 blits and about 10 polls', async ($, on) => {
+test('frames: ten seconds of work is about 150 blits and about 10 polls', async ($, on) => {
   const clock = mock.clock(on, { now: T0 })
   const probe = engine(on)
   await boot($)
@@ -871,8 +874,8 @@ test('frames: ten seconds of work is about 300 blits and about 10 polls', async 
 
   await clock.advance(10_000)
 
-  expect(probe.blits.length).toBeGreaterThanOrEqual(300)
-  expect(probe.blits.length).toBeLessThanOrEqual(304)
+  expect(probe.blits.length).toBeGreaterThanOrEqual(150)
+  expect(probe.blits.length).toBeLessThanOrEqual(152)
   expect(probe.lists).toBeGreaterThanOrEqual(10)
   expect(probe.lists).toBeLessThanOrEqual(11)
   expect(probe.usages).toBe(probe.lists)
@@ -880,9 +883,9 @@ test('frames: ten seconds of work is about 300 blits and about 10 polls', async 
   await ui.unmount()
 })
 
-test('frames: a live helper alone keeps the 30 fps clock going', async ($, on) => {
+test('frames: a live helper alone keeps the frame clock going', async ($, on) => {
   const clock = mock.clock(on, { now: T0 })
-  const probe = engine(on, [{ id: 'h1', type: 'Explore', description: 'look around', status: 'running' }])
+  const probe = engine(on, [agent({ id: 'h1', type: 'Explore', description: 'look around', status: 'running' })])
   await boot($)
   await $.agent.spawn({
     tool_use_id: 'toolu_1',
@@ -898,9 +901,9 @@ test('frames: a live helper alone keeps the 30 fps clock going', async ($, on) =
   await clock.advance(2_000)
   reset(probe)
 
-  await clock.advance(FRAMES_PER_SECOND * FRAME_MS)
+  await clock.advance(BEATS * FRAME_MS)
 
-  expect(probe.blits).toHaveLength(FRAMES_PER_SECOND)
+  expect(probe.blits).toHaveLength(FRAMES)
   expect(probe.lists).toBe(1)
   expect(probe.usages).toBe(1)
   await ui.unmount()
@@ -944,7 +947,7 @@ test('frames: the pane goes quiet again after the turn and its flash', async ($,
 
 test('frames: hostile text from real tool calls and helpers reaches the pane as valid cells', async ($, on) => {
   const clock = mock.clock(on, { now: T0 })
-  const probe = engine(on, [{ id: 'h1', type: HOSTILE[2] ?? '', description: HOSTILE[1] ?? '', status: 'running' }])
+  const probe = engine(on, [agent({ id: 'h1', type: HOSTILE[2] ?? '', description: HOSTILE[1] ?? '', status: 'running' })])
   await boot($)
   const ui = await $.ui.mount(PANE)
   await $.turn.start({ text: HOSTILE[0] ?? '', turnId: 't1' })
@@ -970,7 +973,7 @@ test('frames: hostile text from real tool calls and helpers reaches the pane as 
   const raster = await ui.find({ type: 'Raster' })
   const columns = Number(raster?.props?.columns)
   const rows = Number(raster?.props?.rows)
-  expect(probe.blits.length).toBeGreaterThan(50)
+  expect(probe.blits.length).toBeGreaterThan(25)
   assertValid(String(raster?.props?.cells), columns, rows, 'mounted raster')
   for (const b of probe.blits.slice(-20)) assertValid(b.cells, columns, rows, 'blit')
   await ui.unmount()

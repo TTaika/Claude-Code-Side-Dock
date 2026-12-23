@@ -7,6 +7,8 @@ import {
   shouldBeep,
   findAppUrl,
   isOpenable,
+  parseListeners,
+  pickAppUrl,
   openerCommands,
   osOf,
   parsePicked,
@@ -100,4 +102,35 @@ test('refContext names what each mentioned number stands for', () => {
   expect(note).toContain('#1 = "Times are local"')
   expect(refContext([], ['x'])).toBeUndefined()
   expect(refContext([5], ['x'])).toBeUndefined()
+})
+
+const LISTED = [
+  '135\tsvchost.exe\t100\t',
+  '5408\tclaude.exe\t900\tC:\\npm\\@anthropic-ai\\claude-code\\bin\\claude.exe --session-id x',
+  '8765\tpythonw.exe\t500\t"C:\\py\\pythonw.exe" "C:\\Users\\me\\projects\\desktop_hub\\server.py"',
+  '8766\tpythonw.exe\t600\t"C:\\py\\pythonw.exe" "C:\\Users\\me\\projects\\voice_assistant\\main.py"',
+  '47615\tnode.exe\t950\tnode C:\\Users\\me\\.claude\\mcp\\slides\\index.js',
+  'junk line',
+].join('\r\n')
+
+test('parseListeners reads port, name, start order and command line', () => {
+  const ls = parseListeners(LISTED)
+  expect(ls.length).toBe(5)
+  expect(ls[2]).toEqual({ port: 8765, name: 'pythonw.exe', started: 500, cmd: '"C:\\py\\pythonw.exe" "C:\\Users\\me\\projects\\desktop_hub\\server.py"' })
+})
+
+test('pickAppUrl finds a running app the session never saw start', () => {
+  const ls = parseListeners(LISTED)
+  expect(pickAppUrl(null, ls, 'C:\\Users\\me\\projects\\desktop_hub', 'windows')).toBe('http://localhost:8765')
+  expect(pickAppUrl(null, ls, 'C:\\Users\\me\\projects\\desktop_hub\\', 'windows')).toBe('http://localhost:8765')
+  // outside any project: the newest dev runtime, never Claude or its MCP servers
+  expect(pickAppUrl(null, ls, 'D:\\elsewhere', 'windows')).toBe('http://localhost:8766')
+  expect(pickAppUrl(null, [], 'D:\\elsewhere', 'windows')).toBeUndefined()
+})
+
+test('pickAppUrl trusts the remembered address only while its port listens', () => {
+  const ls = parseListeners(LISTED)
+  expect(pickAppUrl('http://localhost:8766/admin', ls, 'C:\\Users\\me\\projects\\desktop_hub', 'windows')).toBe('http://localhost:8766/admin')
+  expect(pickAppUrl('http://localhost:5173/', ls, 'C:\\Users\\me\\projects\\desktop_hub', 'windows')).toBe('http://localhost:8765')
+  expect(pickAppUrl('http://localhost:5173/', null, 'C:\\x', 'windows')).toBe('http://localhost:5173/')
 })

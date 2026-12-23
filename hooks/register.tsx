@@ -1,11 +1,14 @@
 import { atom, read, update } from 'claude-code'
 import type { AgentInfo, EngineInterface, Register, Timer } from 'claude-code'
 
-import type { Activity, Stats, TodoItem } from '../types'
+import type { Activity, Stats, TabId, TodoItem, Usage } from '../types'
 import {
   beepCommands,
   findAppUrl,
   isOpenable,
+  listenerCommands,
+  parseListeners,
+  pickAppUrl,
   openerCommands,
   osOf,
   parsePicked,
@@ -18,7 +21,7 @@ import {
 } from './actions'
 import { ANIM_STEP, BLACK, FRAME_MS } from './fx'
 import { toRaster } from './grid'
-import { CTX_CRIT, CTX_WARN, layout, layoutWithRefs } from './layout'
+import { CTX_CRIT, CTX_WARN, layoutWithRefs } from './layout'
 import type { HelperInfo, Model, Size } from './layout'
 import {
   EMPTY_ACTIVITY,
@@ -37,6 +40,11 @@ import {
   roleName,
 } from './humanize'
 import type { FindingDraft } from './humanize'
+import { FULL_PACE, HIDDEN_STRIDE, nextPace, strideOf } from './pace'
+import type { Pace } from './pace'
+import { changeRules, numbered, ruleContext, ruleRefs, withReminder } from './rules'
+import { EMPTY_EXTRA, TABS, TAB_GAP, layoutTab, tabRows, touchFile } from './tabs'
+import type { Extra } from './tabs'
 
 const PANE = 'agent-dock'
 const RASTER_KEY = 'dock'
@@ -45,9 +53,9 @@ const FLASH_MS = 4000
 const HISTORY_MIN_MS = 3000
 const MAX_HISTORY = 8
 const MAX_FINDINGS = 30
-/** Frames per slow cadence: about once a second at FRAME_MS = 33. */
+/** Beats per slow cadence: about once a second at FRAME_MS = 33. */
 const SLOW_EVERY = 30
-/** Frames between clock refreshes, so the derived time cannot drift far from the real one. */
+/** Beats between clock refreshes, so the derived time cannot drift far from the real one. */
 const CLOCK_EVERY = 10
 const MIN_COLUMNS = 24
 const MAX_COLUMNS = 512
@@ -78,6 +86,10 @@ const ctxPercent = atom({ plugin: 'agent-dock', key: 'ctxPercent' } as const, nu
 const flashUntil = atom({ plugin: 'agent-dock', key: 'flashUntil' } as const, 0)
 const flashKind = atom({ plugin: 'agent-dock', key: 'flashKind' } as const, null)
 const appUrl = atom({ plugin: 'agent-dock', key: 'appUrl' } as const, null)
+const tab = atom({ plugin: 'agent-dock', key: 'tab' } as const, 'main')
+const rules = atom({ plugin: 'agent-dock', key: 'rules' } as const, [])
+const files = atom({ plugin: 'agent-dock', key: 'files' } as const, [])
+const usageNow = atom({ plugin: 'agent-dock', key: 'usage' } as const, null)
 
 /** Rows under the pane's text kept for the Add files / Open app row and a gap; Compact adds one more. */
 const BUTTON_ROWS = 2
@@ -134,6 +146,44 @@ const NOTE_SECTION = {
     'Most tasks warrant zero to three findings; skip the call when there is nothing worth the user’s attention. ' +
       'Never note routine progress, tool or command errors you worked around, test or build results, or the ' +
       'list of files changed. The list numbers its lines; "#2" in a later prompt refers to finding 2.',
+  ].join('\n'),
+} as const
+
+/** The tool Claude keeps the RULES list with. */
+const RULE_NAME = 'chat_rule'
+const RULE_TOOL = `mcp__agent-dock__${RULE_NAME}`
+const RULE_MATCH = /^mcp__agent-dock__chat_rule$/
+const RULE_SPEC = {
+  name: RULE_NAME,
+  description:
+    "Keeps the RULES list in the user's side panel: the standing rules they gave in this chat that you are " +
+    'following now, such as "use at most 30% of the GPU". Add a rule when they set one, change it when they ' +
+    'adjust it, remove it when they lift it or it no longer applies. Answers with the whole numbered list.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      action: { type: 'string', enum: ['add', 'change', 'remove'] },
+      text: {
+        type: 'string',
+        description: 'For add and change: the rule as one short sentence, keeping the exact limits the user gave.',
+      },
+      number: { type: 'integer', description: 'For change and remove: the number of the rule in the list.' },
+    },
+    required: ['action'],
+  },
+  isDeferred: false,
+} as const
+const RULE_SECTION = {
+  id: 'agent-dock:rules',
+  scope: 'session',
+  text: [
+    '# Rules from the chat',
+    `The user watches a RULES list in a side panel: the standing rules they gave in this chat. Keep it true with ${RULE_TOOL}:`,
+    '- When the user sets a rule for how you work from now on (a resource limit, something to always or never do, ' +
+      'a way of working), add it at once, in their terms. Also add ones given earlier in this chat that are missing.',
+    '- When they adjust or lift a rule, or it was only for work that is now finished, change or remove it at once.',
+    '- Leave out one-off requests, the task itself, and rules from CLAUDE.md, memory or this system prompt.',
+    'Every listed rule is in force: follow it, and pass on the ones that matter to any helper you start.',
   ].join('\n'),
 } as const
 
@@ -248,7 +298,10 @@ async function openApp($: EngineInterface): Promise<void> {
   try {
     const cwd = await $.session.cwd()
     const os = osOf(cwd)
-    let target: string | null = await read($, appUrl)
+    const remembered = await read($, appUrl)
+    const listed = await runFirst($, listenerCommands(os), cwd)
+    const listeners = listed === undefined ? [] : parseListeners(listed)
+    let target: string | null = pickAppUrl(remembered, listeners.length === 0 ? null : listeners, cwd, os) ?? null
     if (target === null) {
       const base = cwd.replace(/[\\/]+$/, '')
       for (const name of PAGE_FILES) {
@@ -337,6 +390,16 @@ async function pollAgents($: EngineInterface): Promise<boolean> {
 
   try {
     const usage = await $.session.usage()
+    const snapshot: Usage = {
+      usd: usage.cost?.usd ?? null,
+      tokens: usage.context.tokens ?? null,
+      window: usage.context.window,
+      startedAt: usage.startedAt,
+      limits: usage.rateLimits.map(l => ({ kind: l.kind, percent: l.percentUsed, resetsAt: l.resetsAt })),
+    }
+    if (JSON.stringify(snapshot) !== JSON.stringify(await read($, usageNow))) {
+      await update($, usageNow, () => snapshot)
+    }
     const raw = usage.context.percent
     const percent = typeof raw === 'number' && Number.isFinite(raw) ? raw : null
     if (percent !== (await read($, ctxPercent))) {
@@ -385,6 +448,7 @@ type Dock = {
   nowBaseBeat: number
   timer: Timer | undefined
   model: Model | undefined
+  extra: Extra
   size: Size | undefined
   mounted: Size | undefined
   lastCells: string
@@ -392,6 +456,14 @@ type Dock = {
   denyBeat: number
   /** The finding texts as numbered on screen (index 0 is number 1): what "#3" in a prompt points at. */
   refs: readonly string[]
+  /** How fast frames may come, and the stride the running timer was started with. */
+  pace: Pace
+  stride: number
+  /** When, and at which beat, the clock and the once-a-second snapshot were last taken. */
+  checkedAt: number
+  checkedBeat: number
+  polledBeat: number
+  cwd: string
 }
 
 const newDock = (): Dock => ({
@@ -406,11 +478,18 @@ const newDock = (): Dock => ({
   nowBaseBeat: 0,
   timer: undefined,
   model: undefined,
+  extra: EMPTY_EXTRA,
   size: undefined,
   mounted: undefined,
   lastCells: '',
   denyBeat: -SLOW_EVERY,
   refs: [],
+  pace: FULL_PACE,
+  stride: strideOf(FULL_PACE),
+  checkedAt: 0,
+  checkedBeat: 0,
+  polledBeat: 0,
+  cwd: '',
 })
 
 const nowEst = (d: Dock): number => d.nowBase + (d.beat - d.nowBaseBeat) * FRAME_MS
@@ -434,7 +513,7 @@ async function paintFrame($: EngineInterface, d: Dock, now: number): Promise<voi
     return
   }
 
-  const cells = toRaster(layout(model, d.beat * ANIM_STEP, now, size), mounted.columns, mounted.rows)
+  const cells = toRaster(layoutTab(model, d.extra, d.beat * ANIM_STEP, now, size), mounted.columns, mounted.rows)
   if (cells === d.lastCells) {
     return
   }
@@ -467,9 +546,10 @@ async function isPaneShown($: EngineInterface): Promise<boolean | null> {
  * One frame. Idle (no turn, no busy helper, no flash) it paints one last frame
  * so the pane settles, then stops the timer: nothing wakes the sandbox while
  * idle. Active, it composes cells from the module snapshot and blits them with
- * no state reads or writes. Every CLOCK_EVERY-th frame refreshes the time base
- * and every SLOW_EVERY-th takes the once-a-second snapshot. At most one frame
- * runs at a time: a slow call makes the next frames skip, not pile up.
+ * no state reads or writes. Every CLOCK_EVERY beats it refreshes the time base
+ * (and paints less often if frames came late) and every SLOW_EVERY beats it
+ * takes the once-a-second snapshot. At most one frame runs at a time: a slow
+ * call makes the next frames skip, not pile up.
  */
 async function frame($: EngineInterface, d: Dock): Promise<void> {
   if (d.isBusy) {
@@ -479,7 +559,11 @@ async function frame($: EngineInterface, d: Dock): Promise<void> {
   d.isBusy = true
   try {
     if (!d.wasActive) {
-      resync(d, await $.clock.now())
+      const now = await $.clock.now()
+      resync(d, now)
+      d.checkedAt = now
+      d.checkedBeat = d.beat
+      d.polledBeat = d.beat
     }
 
     const est = nowEst(d)
@@ -500,16 +584,29 @@ async function frame($: EngineInterface, d: Dock): Promise<void> {
     }
 
     d.wasActive = true
-    d.beat += 1
-    if (d.beat % CLOCK_EVERY === 0) {
-      resync(d, await $.clock.now())
+    d.beat += d.stride
+    if (d.beat - d.checkedBeat >= CLOCK_EVERY) {
+      const now = await $.clock.now()
+      d.pace = nextPace(d.pace, now - d.checkedAt, (d.beat - d.checkedBeat) * FRAME_MS)
+      d.checkedAt = now
+      d.checkedBeat = d.beat
+      resync(d, now)
     }
-    if (d.beat % SLOW_EVERY === 0) {
+    if (d.beat - d.polledBeat >= SLOW_EVERY) {
+      d.polledBeat = d.beat
       d.hasLiveAgents = await pollAgents($)
       d.isShown = (await isPaneShown($)) ?? d.isShown
     }
 
     await paintFrame($, d, nowEst(d))
+
+    const stride = d.isShown ? strideOf(d.pace) : HIDDEN_STRIDE
+    if (stride !== d.stride && d.timer !== undefined) {
+      d.stride = stride
+      d.timer.cancel()
+      d.timer = undefined
+      startFrames($, d)
+    }
   } catch {
     // a dock bug must never reach the session
   } finally {
@@ -520,9 +617,21 @@ async function frame($: EngineInterface, d: Dock): Promise<void> {
 /** Starts the frame timer unless it runs; activity edges call it, and a quiet frame stops it. */
 function startFrames($: EngineInterface, d: Dock): void {
   if (d.timer === undefined) {
-    d.timer = $.clock.every(FRAME_MS, () => {
+    d.timer = $.clock.every(FRAME_MS * d.stride, () => {
       void frame($, d)
     })
+  }
+}
+
+/** A tab was pressed: show it, with fresh figures. */
+async function showTab($: EngineInterface, id: TabId): Promise<void> {
+  try {
+    await update($, tab, () => id)
+    if (id === 'usage') {
+      await pollAgents($)
+    }
+  } catch {
+    // a dock bug must never reach the session
   }
 }
 
@@ -532,11 +641,13 @@ export const register: Register = on => {
 
   on('session.start', async ($, e, next) => {
     try {
+      d.cwd = asString(e.cwd)
       d.isMainRunning = await read($, isTurnRunning)
       d.flashEnd = await read($, flashUntil)
 
       // Without the tool KEY FINDINGS just stays empty; the rest of the pane must still open.
       await $.tool.register(NOTE_SPEC).catch(() => undefined)
+      await $.tool.register(RULE_SPEC).catch(() => undefined)
 
       await $.command.register({
         name: 'agent-dock',
@@ -578,11 +689,9 @@ export const register: Register = on => {
   // Tells Claude what KEY FINDINGS is for, so it notes insights instead of the pane guessing at them.
   on('prompt.compose', async ($, e, next) => {
     const composed = await next(e)
-    if (composed.sections.some(x => x.id === NOTE_SECTION.id)) {
-      return composed
-    }
+    const missing = [NOTE_SECTION, RULE_SECTION].filter(own => !composed.sections.some(x => x.id === own.id))
 
-    return { sections: [...composed.sections, NOTE_SECTION] }
+    return missing.length === 0 ? composed : { sections: [...composed.sections, ...missing] }
   })
 
   // Recording a finding changes nothing outside the pane, so it never asks for permission.
@@ -602,13 +711,51 @@ export const register: Register = on => {
     }
   })
 
+  on('tool.check', { tool: RULE_MATCH }, () => ({ decision: 'allow' }))
+
+  on('tool.call', { tool: RULE_MATCH }, async ($, e) => {
+    if (e.agentId !== undefined) {
+      return { deny: 'Only the main agent keeps the RULES list. Just follow the rules you were given.' }
+    }
+    try {
+      const change = changeRules(await read($, rules), asRecord(e as unknown))
+      if ('problem' in change) {
+        return { deny: change.problem }
+      }
+      await update($, rules, () => change.rules)
+
+      return { result: `${change.said} RULES now:\n${numbered(change.rules)}` }
+    } catch {
+      return { result: 'Not recorded (the side panel had a problem); follow the rule anyway.' }
+    }
+  })
+
+  // A compaction summarizes away the messages the rules were given in: put the list back behind the summary.
+  on('session.compact', async ($, e, next) => {
+    const done = await next(e)
+    if (e.agentId !== undefined || done.messages === undefined) {
+      return done
+    }
+    try {
+      const list = await read($, rules)
+
+      return { ...done, messages: withReminder(done.messages, list, text => ({ role: 'user', text, toolUses: [] })) }
+    } catch {
+      return done
+    }
+  })
+
   // "#3" or "finding 3" in a prompt points at that numbered line of KEY FINDINGS: the
   // model gets what it says as a hidden note, so the user never has to explain it.
   on('prompt.submit', async ($, e, next) => {
     try {
-      const note = refContext(findRefs(e.text, d.refs.length), d.refs)
-      if (note !== undefined) {
-        return next({ ...e, context: [...(e.context ?? []), note] })
+      const list = await read($, rules)
+      const { nums, rest } = ruleRefs(e.text, list.length)
+      const notes = [ruleContext(nums, list), refContext(findRefs(rest, d.refs.length), d.refs)].filter(
+        n => n !== undefined,
+      )
+      if (notes.length > 0) {
+        return next({ ...e, context: [...(e.context ?? []), ...notes] })
       }
     } catch {
       // a dock bug must never reach the session
@@ -707,7 +854,6 @@ export const register: Register = on => {
   on('tool.call', async ($, e, next) => {
     const input = asRecord(e)
     const isMain = e.agentId === undefined
-
     try {
       if (e.tool === 'TodoWrite' && isMain) {
         const planned = e.todos.map((t, i) => ({
@@ -760,6 +906,13 @@ export const register: Register = on => {
     const ran = await next(e)
 
     try {
+      if (ran.deny === undefined && ran.isError !== true && (e.tool === 'Read' || EDIT_TOOLS.has(e.tool))) {
+        const path = asString(input.file_path) || asString(input.notebook_path)
+        if (path !== '') {
+          await update($, files, list => touchFile(list, path, e.tool === 'Read' ? 'read' : 'edit'))
+        }
+      }
+
       if (e.tool === 'TaskCreate' && isMain && ran.deny === undefined) {
         const created = (ran.result as { task?: { id?: string; subject?: string } } | undefined)?.task
         if (created?.id !== undefined) {
@@ -782,7 +935,8 @@ export const register: Register = on => {
         const isFailed = ran.isError === true && !isRejected
         const result = ran.isError === true ? {} : asRecord(ran.result)
 
-        if (isMain && SERVER_OUTPUT_TOOLS.has(e.tool) && text.includes('://')) {
+        const isTaskOutput = e.tool === 'Read' && /\.output$/i.test(e.file_path)
+        if (isMain && (SERVER_OUTPUT_TOOLS.has(e.tool) || isTaskOutput) && text.includes('://')) {
           const url = findAppUrl(text)
           if (url !== undefined) {
             await update($, appUrl, () => url)
@@ -843,6 +997,9 @@ export const register: Register = on => {
         await update($, ctxPercent, () => null)
         await update($, flashUntil, () => 0)
         await update($, flashKind, () => null)
+        await update($, rules, () => [])
+        await update($, files, () => [])
+        await update($, usageNow, () => null)
       } catch {
         // a dock bug must never reach the session
       }
@@ -875,7 +1032,7 @@ export const register: Register = on => {
       read($, todoTimes),
       read($, turnHistory),
     ])
-    const [seenAgents, rows, ctx, found, counts, flashAt, flashAs] = await Promise.all([
+    const [seenAgents, rows, ctx, found, counts, flashAt, flashAs, savedTab, ruleList, touched, usage] = await Promise.all([
       read($, agents),
       read($, agentRows),
       read($, ctxPercent),
@@ -883,6 +1040,10 @@ export const register: Register = on => {
       read($, stats),
       read($, flashUntil),
       read($, flashKind),
+      read($, tab),
+      read($, rules),
+      read($, files),
+      read($, usageNow),
     ])
 
     // Read after the atoms, so the clock is no older than the data it times.
@@ -921,12 +1082,23 @@ export const register: Register = on => {
     }
 
     const isCtxHigh = ctx !== null && ctx >= CTX_WARN
-    const layoutSize: Size = { columns, rows: Math.max(1, bodyRows - BUTTON_ROWS - (isCtxHigh ? 1 : 0)) }
-    const { lines, refs } = layoutWithRefs(snapshot, d.beat * ANIM_STEP, now, layoutSize)
+    // a tab an older version stored may be gone
+    const shownTab = TABS.find(t => t.id === savedTab)?.id ?? 'main'
+    const extra: Extra = { tab: shownTab, rules: ruleList, files: touched, usage, cwd: d.cwd, os: osOf(d.cwd) }
+    const tabs = tabRows(columns, shownTab)
+    const layoutSize: Size = {
+      columns,
+      rows: Math.max(1, bodyRows - tabs.length - BUTTON_ROWS - (isCtxHigh ? 1 : 0)),
+    }
+    // "#3" in a prompt always means Main's numbering, whichever tab is open
+    const mainView = layoutWithRefs(snapshot, d.beat * ANIM_STEP, now, layoutSize)
+    const refs = mainView.refs
+    const lines = shownTab === 'main' ? mainView.lines : layoutTab(snapshot, extra, d.beat * ANIM_STEP, now, layoutSize)
     const lineCount = Math.min(MAX_ROWS, Math.max(1, lines.length))
     const cells = toRaster(lines, columns, lineCount)
 
     d.model = snapshot
+    d.extra = extra
     d.size = layoutSize
     d.mounted = { columns, rows: lineCount }
     d.lastCells = cells
@@ -936,6 +1108,21 @@ export const register: Register = on => {
 
     return (
       <Box flexDirection="column" width={columns} minHeight={bodyRows} backgroundColor={BLACK}>
+        {tabs.map(row => (
+          <Box flexDirection="row" columnGap={TAB_GAP} backgroundColor={BLACK}>
+            {row.map(t =>
+              t.id === shownTab ? (
+                <Button key={`tab-${t.id}`} hotkey={t.hotkey} variant="primary" onPress={() => showTab($, t.id)}>
+                  {t.label}
+                </Button>
+              ) : (
+                <Button key={`tab-${t.id}`} hotkey={t.hotkey} plain onPress={() => showTab($, t.id)}>
+                  {t.label}
+                </Button>
+              ),
+            )}
+          </Box>
+        ))}
         <Raster key={RASTER_KEY} columns={columns} rows={lineCount} cells={cells} />
         <Box flexGrow={1} />
         {isCtxHigh && (

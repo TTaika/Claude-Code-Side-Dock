@@ -102,6 +102,95 @@ export const isOpenable = (target: string): boolean => {
   return !/^[a-z][a-z0-9+.-]*:/i.test(target) || /^[A-Za-z]:[\\/]/.test(target)
 }
 
+/** A local TCP port something listens on, with the process behind it. */
+export type Listener = {
+  port: number
+  name: string
+  /** Larger is newer (start time on Windows, pid elsewhere). */
+  started: number
+  cmd: string
+}
+
+const LISTEN_SCRIPT = [
+  '[Console]::OutputEncoding = [System.Text.Encoding]::UTF8',
+  "$procs = @{}; Get-CimInstance Win32_Process | ForEach-Object { $procs[[int]$_.ProcessId] = $_ }",
+  "Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -in '127.0.0.1','0.0.0.0','::','::1' } | Sort-Object LocalPort -Unique | ForEach-Object { $p = $procs[[int]$_.OwningProcess]; if ($p) { $t = if ($p.CreationDate) { $p.CreationDate.Ticks } else { 0 }; \"$($_.LocalPort)`t$($p.Name)`t$t`t$(\"$($p.CommandLine)\" -replace '\\s+',' ')\" } }",
+].join('; ')
+
+const LISTEN_SH =
+  'lsof -nP -iTCP -sTCP:LISTEN -Fpcn 2>/dev/null | awk \'/^p/{p=substr($0,2)} /^c/{c=substr($0,2)} /^n/{n=$0; sub(/.*:/,"",n); print n"\\t"c"\\t"p}\' | sort -u -t "\t" -k1,1n | ' +
+  'while IFS="\t" read -r port name pid; do printf "%s\\t%s\\t%s\\t%s\\n" "$port" "$name" "$pid" "$(ps -o args= -p "$pid" 2>/dev/null)"; done'
+
+/** Commands that print one listening local port per line: port, process name, start order, command line (tab separated). */
+export const listenerCommands = (os: Os): string[][] =>
+  os === 'windows' ? [['powershell', '-NoProfile', '-Command', LISTEN_SCRIPT]] : [['sh', '-c', LISTEN_SH]]
+
+/** The listeners in `listenerCommands` output; malformed lines dropped. */
+export const parseListeners = (stdout: string): Listener[] =>
+  stdout.split(/\r?\n/).flatMap(line => {
+    const [port, name, started, ...cmd] = line.split('\t')
+    const n = Number(port)
+    if (!Number.isInteger(n) || n <= 0 || n > 65535 || name === undefined || name === '') {
+      return []
+    }
+
+    return [{ port: n, name, started: Number(started) || 0, cmd: cmd.join('\t').trim() }]
+  })
+
+/** Programs dev servers usually run under; anything else only counts when its command line names the project. */
+const DEV_RUNTIMES = /^(node|bun|deno|pythonw?\d*(\.\d+)?|py|uvicorn|gunicorn|flask|php|ruby|rails|java|dotnet|go|cargo|hugo|vite|esbuild|live-server|http-server)(\.exe)?$/i
+/** Command lines that belong to tooling rather than an app (Claude itself, its MCP servers). */
+const TOOLING = /[\\/]\.claude[\\/]|@anthropic-ai|claude-code|\bmcp\b|mcp-server|playwright/i
+
+const portOf = (url: string): number | undefined => {
+  try {
+    const u = new URL(url)
+    const port = Number(u.port || (u.protocol === 'https:' ? 443 : 80))
+
+    return Number.isInteger(port) ? port : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * What "Open app" should open, given the address last seen in command output
+ * (`remembered`) and what is listening now (`listeners`, null when they could
+ * not be listed). In order: the remembered address while its port still
+ * listens; the newest listener whose command line names the project folder;
+ * the newest dev-runtime listener that is not Claude's own tooling. With no
+ * listing, the remembered address as it is.
+ */
+export const pickAppUrl = (
+  remembered: string | null,
+  listeners: readonly Listener[] | null,
+  cwd: string,
+  os: Os,
+): string | undefined => {
+  if (listeners === null) {
+    return remembered ?? undefined
+  }
+  const listening = new Set(listeners.map(l => l.port))
+  const port = remembered === null ? undefined : portOf(remembered)
+  if (remembered !== null && port !== undefined && listening.has(port)) {
+    return remembered
+  }
+  const fold = (s: string): string => {
+    const p = slashes(s).replace(/\/+$/, '')
+
+    return os === 'windows' ? p.toLowerCase() : p
+  }
+  const base = fold(cwd)
+  const apps = listeners.filter(l => !TOOLING.test(l.cmd) && !/^claude(\.exe)?$/i.test(l.name))
+  const newest = (ls: readonly Listener[]): Listener | undefined =>
+    [...ls].sort((a, b) => b.started - a.started || a.port - b.port)[0]
+  const best =
+    newest(apps.filter(l => base !== '' && fold(l.cmd).includes(`${base}/`))) ??
+    newest(apps.filter(l => DEV_RUNTIMES.test(l.name)))
+
+  return best === undefined ? undefined : `http://localhost:${best.port}`
+}
+
 /** Commands (first that starts wins) that open `target` in the default browser or app; no shell, so no quoting hazards. */
 export const openerCommands = (target: string, os: Os): string[][] =>
   os === 'windows'

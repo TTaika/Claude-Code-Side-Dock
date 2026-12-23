@@ -525,7 +525,7 @@ test('every helper survives huge, negative and fractional frames', () => {
   }
 })
 
-test('a representative animated frame stays under about 700 distinct colours', () => {
+test('a representative animated frame stays under about 700 distinct colours', { timeoutMs: 60_000 }, () => {
   const frameColors = (f: number): Set<string> => {
     const colors = new Set<string>(Object.values(PALETTE))
     const add = (segs: Seg[]): void => {

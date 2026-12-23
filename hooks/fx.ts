@@ -7,13 +7,13 @@ export const BLACK = '#000000'
 /** Legacy (v2) animation clock in frames per second. Motion speeds are tuned in these units. */
 export const FPS = 5
 
-/** Real time per animation frame (about 30 fps). */
+/** Real time per animation beat; a painted frame spans two or more (see pace.ts). */
 export const FRAME_MS = 33
 
 /** How fast every animation runs relative to its designed speed (1 = as designed). */
 export const SPEED = 0.75
 
-/** Legacy 5 fps frames that pass per 33 ms frame, times SPEED: the frame counter advances by this much. */
+/** Legacy 5 fps frames that pass per 33 ms beat, times SPEED: the frame counter advances by this much. */
 export const ANIM_STEP = ((5 * FRAME_MS) / 1000) * SPEED
 
 export const PALETTE = {
@@ -94,9 +94,40 @@ export const hsl = (h: number, s: number, l: number): string => {
   return rgbHex((r + m) * 255, (g + m) * 255, (b + m) * 255)
 }
 
-/** Hue snapped to 64 steps: bounds distinct colours without visible stepping. */
-const quantHue = (h: number): number =>
-  (Math.round(mod(finite(h, 0), 360) / HUE_STEP_DEG) % HUE_STEPS) * HUE_STEP_DEG
+const hueCache = new Map<number, string>()
+
+/**
+ * hsl() at a snapped hue, remembered: every frame asks for the same few hundred
+ * colours again, thousands of times a second.
+ */
+const hueColor = (h: number, s: number, l: number): string => {
+  const step = Math.round(mod(finite(h, 0), 360) / HUE_STEP_DEG) % HUE_STEPS
+  const key = step + HUE_STEPS * (Math.round(s * 1000) + 1001 * Math.round(l * 100_000))
+  let color = hueCache.get(key)
+  if (color === undefined) {
+    if (hueCache.size > 4096) hueCache.clear()
+    color = hsl(step * HUE_STEP_DEG, s, l)
+    hueCache.set(key, color)
+  }
+
+  return color
+}
+
+const SWEEP_LEVELS = 32
+const sweepCache = new Map<number, string>()
+
+/** The separator's base colour blended toward a snapped hue, remembered (64 hues, 32 levels). */
+const sweepColor = (h: number, t: number): string => {
+  const step = Math.round(mod(finite(h, 0), 360) / HUE_STEP_DEG) % HUE_STEPS
+  const key = step * (SWEEP_LEVELS + 1) + Math.round(t * SWEEP_LEVELS)
+  let color = sweepCache.get(key)
+  if (color === undefined) {
+    color = mix(LINE_BASE, hueColor(h, 0.9, 0.66), t)
+    sweepCache.set(key, color)
+  }
+
+  return color
+}
 
 /** Cosine window: 1 at distance 0 falling smoothly to 0 at `half` and beyond. */
 const bump = (distance: number, half: number): number => {
@@ -136,7 +167,7 @@ export const shimmer = (
   const out: Seg[] = []
   const chars = Array.from(typeof text === 'string' ? text : '')
   for (let i = 0; i < chars.length; i++) {
-    pushSeg(out, chars[i] ?? '', hsl(quantHue(i * spread - f * speed), s, l))
+    pushSeg(out, chars[i] ?? '', hueColor(i * spread - f * speed, s, l))
   }
 
   return out
@@ -162,7 +193,7 @@ export const gradientBar = (
   const fill: Seg[] = []
   for (let i = 0; i < n; i++) {
     const lig = 0.58 + 0.18 * snap(bump(i - crest, half), 12)
-    pushSeg(fill, '█', hsl(quantHue(i * perCell - f * 15), 0.8, lig))
+    pushSeg(fill, '█', hueColor(i * perCell - f * 15, 0.8, lig))
   }
 
   return { fill, empty: { text: '░'.repeat(w - n), color: PALETTE.faint } }
@@ -189,12 +220,12 @@ export const sweepLine = (
   const head = mod(f * 3, w + 2 * half) - half
   const out: Seg[] = []
   for (let i = 0; i < w; i++) {
-    const t = snap(bump(i - head, half), 32)
+    const t = snap(bump(i - head, half), SWEEP_LEVELS)
     if (t === 0) {
       pushSeg(out, '─', LINE_BASE)
       continue
     }
-    pushSeg(out, '─', mix(LINE_BASE, hsl(quantHue(i * 12 - f * 30), 0.9, 0.66), t))
+    pushSeg(out, '─', sweepColor(i * 12 - f * 30, t))
   }
 
   return out

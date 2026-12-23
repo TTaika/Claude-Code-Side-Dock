@@ -1,4 +1,4 @@
-﻿import { expect, test } from 'claude-code/testing'
+import { expect, test } from 'claude-code/testing'
 
 import type { Finding } from '../types'
 import {
@@ -63,25 +63,25 @@ test('friendlyTask falls back when empty and handles odd input', () => {
   expect(friendlyTask('"..."', 40)).toBe('Working on a task')
   expect(friendlyTask(bad(undefined), 40)).toBe('Working on a task')
   expect(friendlyTask(bad(12), 40)).toBe('Working on a task')
-  expect(friendlyTask('Ã¼ber-schnell prÃ¼fen', 40)).toBe('Ãœber-schnell prÃ¼fen')
+  expect(friendlyTask('über-schnell prüfen', 40)).toBe('Über-schnell prüfen')
 })
 
 test('friendlyTask clips at a word boundary with an ellipsis', () => {
   const out = friendlyTask('investigate why the session store loses entries after restart', 30)
 
-  expect(out).toBe('Investigate why the sessionâ€¦')
+  expect(out).toBe('Investigate why the session…')
   expect(out.length).toBeLessThanOrEqual(30)
   expect(friendlyTask('short one', 30)).toBe('Short one')
-  expect(friendlyTask('a'.repeat(100), 10)).toBe(`${'A' + 'a'.repeat(8)}â€¦`)
+  expect(friendlyTask('a'.repeat(100), 10)).toBe(`${'A' + 'a'.repeat(8)}…`)
   expect(friendlyTask('whatever', 0)).toBe('')
-  expect(friendlyTask('whatever', 1)).toBe('â€¦')
+  expect(friendlyTask('whatever', 1)).toBe('…')
 })
 
 test('friendlyTask never splits a surrogate pair', () => {
-  const out = friendlyTask('ðŸ˜€ðŸ˜€ðŸ˜€ðŸ˜€ðŸ˜€ðŸ˜€ðŸ˜€ðŸ˜€ðŸ˜€ðŸ˜€', 5)
+  const out = friendlyTask('😀😀😀😀😀😀😀😀😀😀', 5)
 
   expect(Array.from(out)).toHaveLength(5)
-  expect(out.endsWith('â€¦')).toBe(true)
+  expect(out.endsWith('…')).toBe(true)
 })
 
 test('baseName and titleCase handle Windows and odd input', () => {
@@ -215,7 +215,7 @@ test('describeAction stays short and never shows a raw name for unknown tools', 
   expect(describeAction(bad(undefined), {})).toBe('Working...')
   expect(describeAction('Read', bad(null) as unknown as Record<string, unknown>)).toBe('Reading a file')
   expect(describeAction('Read', { file_path: 42 })).toBe('Reading a file')
-  expect(describeAction('Grep', { pattern: 'æ—¥æœ¬èªžã®ãƒ†ã‚¹ãƒˆ' })).toBe('Searching code for "æ—¥æœ¬èªžã®ãƒ†ã‚¹ãƒˆ"')
+  expect(describeAction('Grep', { pattern: '日本語のテスト' })).toBe('Searching code for "日本語のテスト"')
 })
 
 test('findingFromNote keeps the kind and one clean sentence', () => {
